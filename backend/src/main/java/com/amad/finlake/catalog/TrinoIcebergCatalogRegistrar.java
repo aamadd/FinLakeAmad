@@ -49,11 +49,24 @@ public class TrinoIcebergCatalogRegistrar extends AbstractTrinoCatalogRegistrar 
                 : sanitizeS3aLocation(location);
 
         String fullTable = CATALOG + "." + validSchema + "." + validTable;
+        String createSql = buildCreateTableSql(fullTable, effectiveLocation, partitionedByEventDate);
         try (Connection conn = openConnection(); Statement st = conn.createStatement()) {
             st.execute("CREATE SCHEMA IF NOT EXISTS " + CATALOG + "." + validSchema +
                     " WITH (location = '" + schemaLocation + "')");
-            st.execute(buildCreateTableSql(fullTable, effectiveLocation, partitionedByEventDate));
-            long count = querySingleLong(st, "SELECT COUNT(*) FROM " + fullTable);
+            st.execute(createSql);
+            long count;
+            try {
+                count = querySingleLong(st, "SELECT COUNT(*) FROM " + fullTable);
+            } catch (SQLException ex) {
+                String msg = ex.getMessage() == null ? "" : ex.getMessage();
+                if (msg.contains("Metadata not found") || msg.contains("ICEBERG_MISSING_METADATA")) {
+                    st.execute("DROP TABLE IF EXISTS " + fullTable);
+                    st.execute(createSql);
+                    count = querySingleLong(st, "SELECT COUNT(*) FROM " + fullTable);
+                } else {
+                    throw ex;
+                }
+            }
             return new RegisterTableResponse(CATALOG, validSchema, validTable, effectiveLocation, partitionedByEventDate, count);
         } catch (SQLException ex) {
             throw new IllegalStateException("Trino Iceberg registration failed: " + ex.getMessage(), ex);
